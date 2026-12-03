@@ -1,50 +1,54 @@
-/* sw.js (Member 1): offline cache + notifications */
-const CACHE = 'medtracker-v1';
-const ASSETS = ['./', './index.html', './reminder-engine.js', './manifest.json', './icon-192.png', './icon-512.png'];
+/* sw.js (MediMate push demo): shows the reminder the moment the server pushes it, even when the site is closed */
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 
-self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
-});
-self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-    .then(() => self.clients.claim()));
-});
-
-// Network first (so edits show up), cache as the offline fallback
-self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-  e.respondWith(fetch(e.request).then(res => {
-    const copy = res.clone();
-    caches.open(CACHE).then(c => c.put(e.request, copy));
-    return res;
-  }).catch(() => caches.match(e.request)));
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) { d = { title: 'MediMate', body: e.data ? e.data.text() : '' }; }
+  const shown = self.registration.showNotification(d.title || 'MediMate reminder', {
+    body: d.body || '', tag: d.tag || d.doseId || 'medimate', requireInteraction: true,
+    data: { doseId: d.doseId, profileId: d.profileId, voice: d.voice },
+    actions: d.doseId ? [{ action: 'taken', title: 'Taken' }, { action: 'snooze', title: 'Snooze 5 min' }] : []
+  });
+  // If the app is open on screen, also tell it to speak the reminder (a closed app only gets the notification sound)
+  e.waitUntil(shown.then(() => clients.matchAll({ type: 'window', includeUncontrolled: true }))
+    .then(all => all.filter(c => c.visibilityState === 'visible').forEach(c => c.postMessage({ type: 'push-received', payload: d }))));
 });
 
-// Tapping a notification or one of its buttons (Taken / Snooze)
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  const doseId = (e.notification.data || {}).doseId || '';
-  const action = e.action || 'open';
+  const n = e.notification;
+  const { doseId, profileId, voice } = n.data || {};
   e.waitUntil((async () => {
-    const all = await clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (all.length) {
-      all[0].postMessage({ type: 'notification-action', action, doseId });
-      return all[0].focus();
+    if ((e.action === 'taken' || e.action === 'snooze') && doseId) {
+      // Works with every tab closed. (In the full app this write goes into the sync queue so it also works offline.)
+      await fetch('/api/dose-action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ doseId, profileId, action: e.action }) }).catch(() => {});
     }
-    return clients.openWindow('./?action=' + encodeURIComponent(action) + '&dose=' + encodeURIComponent(doseId));
+    const all = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+    all.forEach(c => c.postMessage({ type: 'dose-action', action: e.action || 'open', doseId }));
+    if (e.action) return;                               // a button press does not need to open the app
+    // Tapping the notification itself: open MediMate with a reminder card (text always, voice when the notification has it)
+    const tap = { title: n.title, body: n.body, voice: voice || null };
+    const target = all.find(c => c.url && new URL(c.url).pathname === '/') || all[0];     // the main page, not another test page
+    if (target) { target.postMessage({ type: 'tap', tap }); return target.focus(); }
+    return clients.openWindow('/?tap=' + encodeURIComponent(JSON.stringify(tap)));
   })());
 });
 
-// Test: a timer inside the service worker (works while the tab is closed, for a few minutes at most)
+// The page asks which version is running, so an old cached service worker is easy to spot
+const SW_VERSION = 'tap-card-2';
 self.addEventListener('message', e => {
-  const m = e.data || {};
-  if (m.type === 'schedule-test') {
-    e.waitUntil(new Promise(resolve => setTimeout(() => {
-      self.registration.showNotification('Test reminder (service worker timer)', {
-        body: 'Fired after ' + Math.round(m.delayMs / 1000) + ' seconds',
-        tag: 'sw-test', requireInteraction: true
-      }).then(resolve);
-    }, m.delayMs)));
-  }
+  if (e.data && e.data.type === 'version' && e.source) e.source.postMessage({ type: 'version', version: SW_VERSION });
+});
+
+// The browser can replace a device's push subscription at any time. Register the new one so reminders do not silently stop.
+self.addEventListener('pushsubscriptionchange', e => {
+  e.waitUntil((async () => {
+    const toBytes = b64 => { const t = (b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'); const raw = atob(t); return Uint8Array.from(raw, c => c.charCodeAt(0)); };
+    const key = (await (await fetch('/api/vapid-public-key')).json()).key;
+    const sub = e.newSubscription || await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: toBytes(key) });
+    await fetch('/api/resubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldEndpoint: e.oldSubscription && e.oldSubscription.endpoint, subscription: sub.toJSON() }) });
+  })());
 });

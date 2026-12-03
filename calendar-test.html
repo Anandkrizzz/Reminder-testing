@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediMate: Calendar Alarms</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; font-size: 18px; max-width: 640px; margin-inline: auto; }
+  h1 { font-size: 22px; } h2 { font-size: 19px; margin-top: 22px; }
+  button { display: block; width: 100%; font-size: 18px; padding: 14px; margin: 8px 0; border: 0; border-radius: 10px; background: #1b6b5a; color: #fff; }
+  button.alt { background: #444; }
+  .box { border: 1px solid #bbb; border-radius: 10px; padding: 10px 14px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  a.btnlike { display: block; text-align: center; text-decoration: none; font-size: 18px; padding: 14px; margin: 8px 0; border-radius: 10px; background: #0a5fb4; color: #fff; }
+</style>
+</head>
+<body>
+<h1>MediMate: Calendar Alarms</h1>
+<p>Download a calendar file and add it to your phone. The phone's own Calendar app rings the alarms, so they work <b>with no internet and with MediMate closed</b>.</p>
+
+<h2>What will be exported</h2>
+<div class="box"><ul id="items"></ul></div>
+<button id="btnTest" class="alt">Add a test dose 2 minutes from now</button>
+<button id="btnDl">1. Prepare the calendar file</button>
+<div class="box" id="linkbox" style="display:none"></div>
+
+<h2>Add it to your phone</h2>
+<div class="box">
+  <b>Android:</b> open the downloaded file and choose Google Calendar (or your calendar app). Check that the event shows a reminder at the start time. If it has none, set a default notification for that calendar in the calendar settings.<br><br>
+  <b>iPhone:</b> open the file from Downloads, tap Add All, and choose a calendar.<br><br>
+  <b>Windows or Mac:</b> double-click the file to import it into your calendar.
+</div>
+<p><b>On a phone:</b> after step 1, tap the blue download link yourself, or use Share and pick Calendar. Downloads that start automatically are often blocked on phones.</p>
+<p>Test: add the 2-minute dose, import the file, switch on <b>airplane mode</b>, and wait. The calendar should ring.</p>
+<p>Limits: ongoing medicines are exported for 90 days, and when a medicine changes the file must be exported and imported again.</p>
+
+<script src="ics-export.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const plus = n => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+const meds = [
+  { id: 'med_1', name: 'Paracetamol', dose: '1 tablet', times: ['08:00', '20:00'], startDate: ymd(new Date()), days: 7, afterFood: true, expiry: plus(60) },
+  { id: 'med_2', name: 'Vitamin D', dose: '1 capsule', times: ['09:00'], startDate: ymd(new Date()), days: null, expiry: plus(200) }
+];
+const care = [
+  { id: 'care_1', type: 'meal', title: 'Breakfast', time: '07:30', note: 'Low salt' },
+  { id: 'care_2', type: 'exercise', title: 'Morning walk, 15 minutes', time: '06:30' }
+];
+function render() {
+  $('items').innerHTML =
+    meds.map(m => '<li>' + m.name + ' (' + m.dose + ') at ' + m.times.join(', ') + (m.days ? ' for ' + m.days + ' day(s)' : ' (ongoing)') + (m.expiry ? '; expiry alert a week before ' + m.expiry : '') + '</li>').join('') +
+    care.map(c => '<li>' + (c.type === 'meal' ? 'Meal' : 'Exercise') + ': ' + c.title + ' at ' + c.time + '</li>').join('');
+}
+$('btnTest').onclick = () => {
+  const at = new Date(Date.now() + 2 * 60000);
+  meds.push({ id: 'med_test' + meds.length, name: 'TEST dose', dose: '1 tablet', times: [hhmm(at)], startDate: ymd(at), days: 1 });
+  render();
+};
+const profileId = localStorage.getItem('mm_profile') || ('prof_' + Math.random().toString(36).slice(2, 8));
+localStorage.setItem('mm_profile', profileId);
+const fileUrl = '/calendar/' + profileId + '.ics';
+function showLinks(extra) {
+  const box = $('linkbox'); box.style.display = 'block';
+  box.innerHTML = '<b>2. Now tap one of these:</b>' +
+    '<a class="btnlike" href="' + fileUrl + '" download="medimate-reminders.ics">Tap here to download the file</a>' +
+    (navigator.canShare ? '<button id="btnShare" class="alt">Share to Calendar app</button>' : '') +
+    '<small>Direct link: ' + location.origin + fileUrl + '</small>' + (extra ? '<br><small>' + extra + '</small>' : '');
+  const sh = $('btnShare');
+  if (sh) sh.onclick = async () => {
+    const file = new File([MediMateICS.buildICS(meds, { careItems: care })], 'medimate-reminders.ics', { type: 'text/calendar' });
+    try {
+      if (!navigator.canShare({ files: [file] })) { alert('This browser cannot share the file. Use the download link instead.'); return; }
+      await navigator.share({ files: [file], title: 'MediMate reminders' });
+    } catch (e) { if (e.name !== 'AbortError') alert('Share failed: ' + e.message); }
+  };
+}
+$('btnDl').onclick = async () => {
+  try {
+    const r = await fetch('/api/calendar-items', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileId, tzOffset: new Date().getTimezoneOffset(), medicines: meds, careItems: care }) });
+    if (!r.ok) throw new Error('server ' + r.status);
+    showLinks();
+  } catch (e) { showLinks('Could not save to the server (' + e.message + '). The share button still works.'); }
+};
+if (location.protocol === 'file:') {                       // opened by double-clicking the file: there is no server
+  const b = document.createElement('div'); b.className = 'box'; b.style.borderColor = '#b00020';
+  b.innerHTML = '<b style="color:#b00020">You opened this page as a file from your folder.</b><br>Run <b>npm start</b>, then open <b>http://localhost:3000/calendar-test.html</b> in the browser. Until then the button below downloads the file directly (computer only).';
+  document.body.prepend(b);
+  $('btnDl').textContent = 'Download calendar file';
+  $('btnDl').onclick = () => MediMateICS.downloadICS(MediMateICS.buildICS(meds, { careItems: care }));
+}
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediMate: Web Push Test</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; font-size: 18px; max-width: 640px; margin-inline: auto; }
+  h1 { font-size: 22px; } h2 { font-size: 19px; margin-top: 22px; }
+  button { display: block; width: 100%; font-size: 18px; padding: 14px; margin: 8px 0; border: 0; border-radius: 10px; background: #1b6b5a; color: #fff; }
+  button.alt { background: #444; }
+  .box { border: 1px solid #bbb; border-radius: 10px; padding: 10px 14px; margin: 8px 0; }
+  .ok { color: #0a7a2f; } .bad { color: #b00020; } .warn { color: #b26a00; }
+  input, select { font-size: 18px; padding: 8px; width: 100%; box-sizing: border-box; margin: 4px 0 10px; }
+  .missed { color: #b00020; font-weight: bold; }
+  pre { background: #f4f4f4; padding: 10px; border-radius: 8px; font-size: 14px; white-space: pre-wrap; max-height: 240px; overflow: auto; }
+</style>
+</head>
+<body>
+<script>
+// Shows any page error on screen (red banner) so problems on a phone are visible without developer tools
+(function () {
+  function show(msg) {
+    var b = document.getElementById('errBanner');
+    if (!b) { b = document.createElement('div'); b.id = 'errBanner'; b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:20;background:#b00020;color:#fff;padding:10px;font-size:15px'; b.onclick = function () { b.style.display = 'none'; }; document.body.appendChild(b); }
+    b.style.display = 'block'; b.textContent = 'Page error (tap to hide): ' + msg;
+  }
+  window.addEventListener('error', function (e) { var t = e.target; show(t && t.src ? 'could not load ' + t.src : e.message + ' (' + String(e.filename || '').split('/').pop() + ':' + e.lineno + ')'); }, true);
+  window.addEventListener('unhandledrejection', function (e) { show(String(e.reason && e.reason.message || e.reason)); });
+})();
+</script>
+<div id="hear" style="display:none; position:fixed; inset:0; background:#fff; z-index:10; padding:24px; text-align:center; overflow:auto">
+  <h1 id="hearTitle">Reminder</h1>
+  <p id="hearBody" style="font-size:24px"></p>
+  <p id="hearText" style="font-size:22px"></p>
+  <p id="hearState"></p>
+  <button id="btnHear" style="font-size:28px; padding:32px">&#128266; Tap to hear</button>
+  <button id="btnHearClose" class="alt">Close</button>
+</div>
+<h1>MediMate: Web Push Test</h1>
+<p>The server sends the reminder, so it can arrive after you close this page.</p>
+
+<h2>Status</h2>
+<div class="box" id="status"></div>
+
+<h2>Step 1: Turn on push</h2>
+<button id="btnEnable">Enable push reminders</button>
+<button id="btnVoice" class="alt">Enable voice (speaks reminders while this page is open)</button>
+<p id="voiceInfo"></p>
+
+<h2>Family setup</h2>
+<div class="box">
+  Name<input id="name" value="Amma">
+  Family code (same on both devices)<input id="family" value="family1">
+  This device is for<select id="role"><option value="elder">Elderly person</option><option value="caregiver">Family caregiver</option></select>
+</div>
+<button id="btnRole" class="alt">Save family setup</button>
+<p>Test with two devices: set one to Elderly and the other to Caregiver, use the same family code, and press Enable push on both.</p>
+
+<h2>Step 2: Tests</h2>
+<button id="btnNow">Send a push now</button>
+<button id="btnPreview" class="alt">Preview the reminder card (no notification needed)</button>
+<button id="btnLater">Push in 1 minute (then CLOSE this tab)</button>
+<button id="btnMed" class="alt">Add a medicine due in 2 minutes (then CLOSE this tab)</button>
+<p><b>Missed-dose test:</b> do this on the Elderly device and do NOT tap Taken. One minute after the reminder, the Caregiver device gets a "missed a dose" alert.</p>
+<p>When the notification arrives, tap <b>Taken</b> or <b>Snooze</b>. The tap is sent to the server even if the site is closed. Reopen this page to see it below.</p>
+
+<button id="btnStock" class="alt">Add medicines with low stock and expiry dates</button>
+<p><b>Expiry and low-stock test:</b> this replaces the medicine list and, within about 20 seconds, sends 3 alerts: <i>Running low: Paracetamol</i>, <i>Expiring soon: Vitamin D</i> and <i>Expired: Old cough syrup</i>. Caregivers in the same family get a copy with the name in front. Press it again to repeat the test.</p>
+
+<h2>Server record</h2>
+<div class="box" id="server">...</div>
+
+<h2>Family record</h2>
+<div class="box" id="family-box">...</div>
+
+<h2>Log</h2>
+<pre id="log"></pre>
+
+<script src="voice-reminder.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const profileId = localStorage.getItem('mm_profile') || ('prof_' + Math.random().toString(36).slice(2, 8));
+localStorage.setItem('mm_profile', profileId);
+const tzOffset = new Date().getTimezoneOffset();
+const PAGE_VERSION = 'tap-card-3';
+let reg = null, swVersion = null, swWaited = false;
+const saved = JSON.parse(localStorage.getItem('mm_family') || '{}');
+if (saved.name) { $('name').value = saved.name; $('family').value = saved.family; $('role').value = saved.role; }
+
+const log = m => { $('log').textContent = new Date().toLocaleTimeString() + '  ' + m + '\n' + $('log').textContent; };
+const api = async (p, body) => (await fetch(p, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined)).json();
+const hhmm = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function keyToBytes(b64) {
+  const s = (b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+
+async function renderStatus() {
+  const perm = 'Notification' in window ? Notification.permission : 'not supported';
+  const sub = reg ? await reg.pushManager.getSubscription() : null;
+  $('status').innerHTML =
+    'Secure page: <b class="' + (isSecureContext ? 'ok' : 'bad') + '">' + isSecureContext + '</b><br>' +
+    'Push supported: <b class="' + (('PushManager' in window) ? 'ok' : 'bad') + '">' + ('PushManager' in window) + '</b><br>' +
+    'Permission: <b class="' + (perm === 'granted' ? 'ok' : 'warn') + '">' + perm + '</b><br>' +
+    'Subscribed on this device: <b class="' + (sub ? 'ok' : 'warn') + '">' + (sub ? 'yes' : 'no') + '</b><br>' +
+    'Page version: <b>' + PAGE_VERSION + '</b><br>' +
+    'Service worker version: ' + (swVersion ? '<b class="ok">' + swVersion + '</b>' : swWaited ? '<b class="bad">old or not answering: close ALL tabs of this site, open it again and reload twice</b>' : 'checking...') + '<br>' +
+    'Profile: ' + profileId;
+}
+async function renderServer() {
+  const s = await api('/api/state?profileId=' + profileId);
+  $('server').innerHTML = 'Subscriptions on server: <b>' + s.subscriptions + '</b><br>Medicines: <b>' + s.medicines.length + '</b>' +
+    ' &nbsp; Snoozes waiting: <b>' + s.snoozes + '</b><br>' +
+    (s.doseLogs.length ? s.doseLogs.map(l => l.status.toUpperCase() + ': ' + l.medId + ' at ' + new Date(l.loggedAt).toLocaleTimeString()).join('<br>') : 'No dose responses yet.');
+}
+
+const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+function deliveriesHtml(f) {
+  if (!f.deliveries || !f.deliveries.length) return '';
+  return '<br><b>Server delivery log</b> (what happened to each push)<br>' + f.deliveries.slice().reverse().map(d =>
+    new Date(d.at).toLocaleTimeString() + ' to ' + esc(d.to) + ': ' + esc(d.title) + ' &rarr; ' +
+    (d.ok ? 'sent' + esc(d.note) : '<span class="missed">FAILED ' + esc(d.status) + ' ' + esc(d.message) + '</span>')).join('<br>');
+}
+async function renderFamily() {
+  const f = await api('/api/family?profileId=' + profileId);
+  const who = id => (f.members.find(m => m.profileId === id) || {}).name || id;
+  $('family-box').innerHTML = (f.members.length > 1 || (f.members[0] && f.members[0].familyId)
+    ? 'Members: ' + f.members.map(m => m.name + ' (' + (m.role === 'caregiver' ? 'caregiver' : 'elderly') + ', ' + m.devices + ' device(s))').join(', ') + '<br>' : 'Not set up yet. Fill in the family setup above.<br>') +
+    (f.doseLogs.length ? f.doseLogs.map(l => '<span class="' + (l.status === 'missed' ? 'missed' : '') + '">' + l.status.toUpperCase() + '</span>: ' + who(l.profileId) + ' ' + l.medId + ' at ' + new Date(l.loggedAt).toLocaleTimeString()).join('<br>') : 'No dose records yet.') + deliveriesHtml(f);
+}
+$('btnRole').onclick = async () => {
+  const s = { name: $('name').value.trim() || 'Family member', family: $('family').value.trim() || 'family1', role: $('role').value };
+  localStorage.setItem('mm_family', JSON.stringify(s));
+  await api('/api/profile', { profileId, tzOffset, name: s.name, familyId: s.family, role: s.role });
+  log('Saved: ' + s.name + ' is ' + (s.role === 'caregiver' ? 'a caregiver' : 'an elderly person') + ' in family "' + s.family + '"'); renderFamily();
+};
+// Subscribes this device and tells the server about it (safe to repeat).
+async function subscribeDevice() {
+  const keyBytes = keyToBytes((await api('/api/vapid-public-key')).key);
+  let sub = await reg.pushManager.getSubscription();
+  if (sub) {                                          // a subscription made with a different server key cannot be reused
+    const old = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+    if (!old || old.length !== keyBytes.length || old.some((b, i) => b !== keyBytes[i])) { await sub.unsubscribe(); sub = null; log('Old push subscription replaced (the server key had changed)'); }
+  }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes });
+  const s = { name: $('name').value.trim() || 'Family member', family: $('family').value.trim() || 'family1', role: $('role').value };
+  localStorage.setItem('mm_family', JSON.stringify(s));
+  await api('/api/profile', { profileId, tzOffset, name: s.name, familyId: s.family, role: s.role });
+  await api('/api/subscribe', { profileId, tzOffset, subscription: sub.toJSON() });
+  return sub;
+}
+// After a server restart the server has forgotten this device: register it again whenever the page opens.
+async function resync() {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !localStorage.getItem('mm_family')) return;
+    await subscribeDevice(); log('This device was registered with the server again.'); renderStatus(); renderServer(); renderFamily();
+  } catch (e) { log('Could not re-register this device: ' + e.name + ': ' + e.message); }
+}
+$('btnEnable').onclick = async () => {
+  if (!reg) { log('Service worker not ready'); return; }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { log('Permission: ' + perm); renderStatus(); return; }
+    await subscribeDevice(); log('Subscribed. This device can now receive push.');
+  } catch (e) { log('Could not enable push: ' + e.name + ': ' + e.message); }
+  renderStatus(); renderServer(); renderFamily();
+};
+$('btnNow').onclick = async () => { const r = await api('/api/push-now', { profileId }); log('Server sent ' + r.sent + ' push message(s)'); };
+$('btnLater').onclick = async () => { const r = await api('/api/push-later', { profileId, delaySeconds: 60 }); log('Server will push in ' + r.scheduledInSeconds + ' s. Close this tab now.'); };
+const plus = n => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+$('btnStock').onclick = async () => {
+  const today = ymd(new Date());
+  await api('/api/medicines', { profileId, tzOffset, alertHour: 0, resetAlerts: true, medicines: [
+    { id: 'med_stock', name: 'Paracetamol', dose: '1 tablet', times: ['08:00', '20:00'], startDate: today, days: null, quantity: 4, expiry: plus(200) },
+    { id: 'med_exp', name: 'Vitamin D', dose: '1 capsule', times: ['09:00'], startDate: today, days: null, quantity: 30, expiry: plus(5) },
+    { id: 'med_old', name: 'Old cough syrup', dose: '5 ml', times: [], startDate: today, days: null, quantity: 0, expiry: plus(-3) }] });
+  log('Medicines saved. Alerts should arrive within about 20 seconds (you can close the tab).'); renderServer();
+};
+$('btnMed').onclick = async () => {
+  const at = new Date(Date.now() + 2 * 60000);
+  await api('/api/medicines', { profileId, tzOffset, medicines: [{ id: 'med_demo', name: 'Paracetamol', dose: '1 tablet', times: [hhmm(at)], startDate: ymd(at), days: 1 }], graceMin: 1 });
+  log('Medicine saved. Dose time ' + hhmm(at) + '. Missed after 1 minute if not marked Taken. Close this tab now.'); renderServer();
+};
+
+const voice = MediMateVoice.createVoice(); let voiceOn = false;
+voice.onBlocked(() => { $('voiceInfo').textContent = 'A reminder was waiting to be spoken. Tap "Enable voice" to hear it.'; });
+$('btnVoice').onclick = async () => {
+  voiceOn = true; const r = await voice.announce({ type: 'test' }); $('voiceInfo').textContent = '';
+  log(r.spoken ? 'Voice on (' + (r.language === 'ml' ? 'Malayalam' : 'English, no Malayalam voice on this device') + '): ' + r.text : 'Voice: ' + r.reason);
+};
+// The reminder card: shown when the user taps a notification. It always shows the text, and speaks it when the notification has voice data.
+let hearVoice = null;
+const hearState = t => { $('hearState').textContent = t; };
+async function playHear() {
+  const r = await voice.announce(hearVoice, { queue: false });
+  hearState(r.spoken ? 'Spoken. Tap "Tap to hear" to hear it again.' : r.reason === 'blocked' ? 'Your browser needs one tap before it speaks: tap the big button.' : 'Could not speak: ' + r.reason + (r.tried && r.tried.length ? ' (voices that failed: ' + r.tried.join('; ') + '). Open /voice-test.html and pick another voice.' : ''));
+  log(r.spoken ? 'Spoke after the notification tap (' + (r.language === 'ml' ? 'Malayalam' : 'English, no Malayalam voice') + ', ' + (r.local === false ? 'ONLINE voice, can be slow' : 'on-device voice') + (r.startMs != null ? ', first word after ' + r.startMs + ' ms' : '') + (r.tried && r.tried.length ? '; skipped voices that did not work: ' + r.tried.join('; ') : '') + '): ' + r.text : 'Voice: ' + r.reason + (r.tried && r.tried.length ? ' (' + r.tried.join('; ') + ')' : ''));
+}
+function handleTap(tap) {
+  voiceOn = true; hearVoice = tap.voice || null;
+  $('hearTitle').textContent = tap.title || 'Reminder'; $('hearBody').textContent = tap.body || '';
+  $('hearText').textContent = hearVoice ? (MediMateVoice.build(hearVoice, 'ml') || MediMateVoice.build(hearVoice, 'en')) : '';
+  $('btnHear').style.display = hearVoice ? 'block' : 'none';
+  $('hear').style.display = 'block'; log('Notification tapped: ' + (tap.title || '') + (hearVoice ? '' : ' (this notification has no voice data)'));
+  if (!hearVoice) { hearState('This notification has no spoken message. Test notifications ("Send a push now", "Push in 1 minute") have none; dose reminders and expiry alerts do. If this was a dose reminder, restart the server with the newest files and check the Service worker version in the Status box.'); return; }
+  hearState('Speaking...'); return playHear();
+}
+$('btnHear').onclick = () => { if (hearVoice) playHear(); };
+$('btnPreview').onclick = () => handleTap({ title: 'Time for Paracetamol', body: '1 tablet', voice: { type: 'dose', name: 'Paracetamol', dose: '1 tablet', afterFood: true } });
+$('btnHearClose').onclick = () => { $('hear').style.display = 'none'; };
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+  const m = e.data || {};
+  if (m.type === 'tap' && m.tap) return handleTap(m.tap);
+  if (m.type === 'version') { swVersion = m.version; renderStatus(); return; }
+  if (voiceOn && m.type === 'push-received' && m.payload && m.payload.voice)              // a push arrived while the page is open
+    voice.announce(m.payload.voice).then(r => log(r.spoken ? 'Spoke: ' + r.text : 'Voice: ' + r.reason));
+});
+const tapParam = new URLSearchParams(location.search).get('tap');                       // the page was opened by tapping a notification
+if (tapParam) { try { handleTap(JSON.parse(tapParam)); } catch (e) { log('Could not read the notification: ' + e.message); } history.replaceState(null, '', '/'); }
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(r => { reg = r; renderStatus(); log('Service worker ready'); resync(); if (r.active) r.active.postMessage({ type: 'version' }); setTimeout(() => { swWaited = true; renderStatus(); }, 2500); });
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'dose-action') { log('Notification action: ' + e.data.action); renderServer(); renderFamily(); } });
+}
+renderStatus(); renderServer(); renderFamily(); setInterval(() => { renderServer(); renderFamily(); }, 5000);
+</script>
+</body>
+</html>

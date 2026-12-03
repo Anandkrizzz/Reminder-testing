@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediMate: Voice Reminders</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; font-size: 18px; max-width: 640px; margin-inline: auto; }
+  h1 { font-size: 22px; } h2 { font-size: 19px; margin-top: 22px; }
+  button { display: block; width: 100%; font-size: 18px; padding: 14px; margin: 8px 0; border: 0; border-radius: 10px; background: #1b6b5a; color: #fff; }
+  button.alt { background: #444; }
+  select, input { font-size: 18px; padding: 8px; width: 100%; box-sizing: border-box; margin: 4px 0 10px; }
+  .box { border: 1px solid #bbb; border-radius: 10px; padding: 10px 14px; margin: 8px 0; }
+  .ok { color: #0a7a2f; } .bad { color: #b00020; } .warn { color: #b26a00; }
+  #said { font-size: 20px; }
+</style>
+</head>
+<body>
+<h1>MediMate: Voice Reminders</h1>
+<p>The phone speaks the reminder in Malayalam. It works while this page or the app is open.</p>
+
+<h2>Status</h2>
+<div class="box" id="status">...</div>
+<div class="box warn" id="help" style="display:none"></div>
+
+<h2>Step 1: Turn on voice</h2>
+<button id="btnEnable">Enable voice (tap once)</button>
+
+<h2>Voice settings</h2>
+<div class="box">
+  Voice<select id="voiceSel"></select>
+  Speed: <b id="rateVal">0.85</b> (slower is easier to follow)<input id="rate" type="range" min="0.5" max="1.2" step="0.05" value="0.85">
+</div>
+
+<h2>Step 2: Try the reminders</h2>
+<button data-say='{"type":"dose","name":"Paracetamol","dose":"1 tablet","afterFood":true}'>Dose: Paracetamol, 1 tablet, after food</button>
+<button data-say='{"type":"dose","name":"Metformin","dose":"2 tablets"}'>Dose: Metformin, 2 tablets</button>
+<button data-say='{"type":"dose","name":"Cough syrup","dose":"5 ml"}'>Dose: Cough syrup, 5 ml</button>
+<button data-say='{"type":"meal","title":"Breakfast"}' class="alt">Meal: Breakfast</button>
+<button data-say='{"type":"exercise","title":"Morning walk"}' class="alt">Exercise: Morning walk</button>
+<button data-say='{"type":"expiring","name":"Vitamin D","days":5}' class="alt">Expiry: Vitamin D in 5 days</button>
+<button data-say='{"type":"expired","name":"Old cough syrup"}' class="alt">Expired: Old cough syrup</button>
+<button data-say='{"type":"low","name":"Paracetamol","quantity":4}' class="alt">Low stock: Paracetamol</button>
+<button data-say='{"type":"out","name":"Paracetamol"}' class="alt">Out of stock: Paracetamol</button>
+
+<h2>Your own medicine</h2>
+<div class="box">
+  Medicine name<input id="cName" value="Amlodipine">
+  Dose (for example 1 tablet, 2 tablets, 5 ml)<input id="cDose" value="1 tablet">
+  <label><input type="checkbox" id="cFood" style="width:auto"> After food</label>
+</div>
+<button id="btnCustom">Speak it</button>
+<button id="btnTimer" class="alt">Speak it in 10 seconds (then lock the screen)</button>
+
+<h2>What was said</h2>
+<div class="box" id="said">Nothing yet.</div>
+<div class="box warn" id="blocked" style="display:none">A reminder is waiting. Tap "Enable voice" to hear it.</div>
+
+<script src="voice-reminder.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const V = MediMateVoice.createVoice();
+V.onBlocked(() => { $('blocked').style.display = 'block'; });
+
+async function refresh() {
+  await V.ready(); const s = V.status();
+  $('status').innerHTML =
+    'Speech supported: <b class="' + (s.supported ? 'ok' : 'bad') + '">' + s.supported + '</b><br>' +
+    'Voices found: <b>' + s.voices + '</b><br>' +
+    'Malayalam voice: <b class="' + (s.malayalam ? 'ok' : 'bad') + '">' + (s.malayalam ? 'yes (' + s.voice + ')' : 'not found: English will be used') + '</b>' +
+    (s.voice ? '<br>Voice type: <b class="' + (s.local ? 'ok' : 'warn') + '">' + (s.local ? 'on the phone (fast)' : 'online (needs internet, starts slower)') + '</b>' : '');
+  const help = $('help');
+  if (!s.supported) { help.style.display = 'block'; help.textContent = 'This browser cannot speak. Use Chrome on Android, or Edge or Chrome on a computer.'; }
+  else if (!s.malayalam) {
+    help.style.display = 'block';
+    help.innerHTML = '<b>No Malayalam voice on this device.</b><br>Android: Settings > System > Languages > Text-to-speech output > Google Text-to-speech > Install voice data > Malayalam. Then reload this page.<br>Windows: Settings > Time & language > Speech > Add voices > Malayalam. Edge has the most voices.';
+  } else help.style.display = 'none';
+  const sel = $('voiceSel'); const list = V.listVoices();
+  sel.innerHTML = '<option value="">Automatic (tries the best Malayalam voice, then the others)</option>' + list.map(v => '<option value="' + v.name + '">' + v.name + ' (' + v.lang + ', ' + (v.local ? 'on the phone' : 'online') + ')</option>').join('');
+  sel.value = V.preferredVoice() || '';                    // the choice is remembered and also used on the main page
+}
+async function speak(v) {
+  const r = await V.announce(v);
+  $('said').textContent = r.text ? r.text + (r.language === 'en' ? '   (English: no Malayalam voice)' : '') + (r.startMs != null ? '   [first word after ' + r.startMs + ' ms]' : '') + (r.tried && r.tried.length ? '   [skipped: ' + r.tried.join('; ') + ']' : '') : 'Could not speak: ' + r.reason + (r.tried && r.tried.length ? ' (' + r.tried.join('; ') + ')' : '');
+  if (r.spoken) $('blocked').style.display = 'none';
+  return r;
+}
+$('btnEnable').onclick = async () => { const r = await V.enable(); $('said').textContent = r.text || ('Could not speak: ' + r.reason); $('blocked').style.display = 'none'; refresh(); };
+document.querySelectorAll('[data-say]').forEach(b => b.onclick = () => speak(JSON.parse(b.dataset.say)));
+const custom = () => ({ type: 'dose', name: $('cName').value.trim() || 'Medicine', dose: $('cDose').value.trim(), afterFood: $('cFood').checked });
+$('btnCustom').onclick = () => speak(custom());
+$('btnTimer').onclick = () => { const v = custom(); $('said').textContent = 'Will speak in 10 seconds...'; setTimeout(() => speak(v), 10000); };
+$('voiceSel').onchange = e => V.setVoice(e.target.value);
+$('rate').oninput = e => { V.setRate(e.target.value); $('rateVal').textContent = e.target.value; };
+refresh();
+</script>
+</body>
+</html>
